@@ -1,0 +1,113 @@
+rules_version = '2';
+
+// Pak App Store (پاک ایپ اسٹور) — Simplified & Hardened Cloud Firestore Rules
+// 100% Free App Directory & Discovery Platform (Zero centralized billing/wallets/commissions)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Verified Super Admin email bootstrap (matches ADMIN_EMAIL)
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'aloneroot00@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapAdmin()
+        || (
+          isSignedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        );
+    }
+
+    // --- 1. Public Storefront Configuration & Live Web Advertising Slots ---
+    match /app_config/admin_security {
+      // STRICTLY Super Admin only (stores salted SHA-256 hash of 6-digit vault PIN for static SPA deployments)
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /app_config/web_ads {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    match /app_config/store_settings {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    match /app_config/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    // --- 2. User Profiles & Automatic Super Admin Role Bootstrap ---
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isSuperAdmin();
+
+      // Normal users get role == 'user'. Verified ADMIN_EMAIL automatically bootstraps role == 'admin'.
+      allow create: if isOwner(userId)
+        && (
+          request.resource.data.role == 'user'
+          || (isBootstrapAdmin() && request.resource.data.role == 'admin')
+        );
+
+      allow update: if isSuperAdmin()
+        || (
+          isOwner(userId)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])
+        )
+        || (
+          isOwner(userId)
+          && isBootstrapAdmin()
+          && request.resource.data.role == 'admin'
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // --- 3. Free App Directory Catalog ---
+    match /apps/{appId} {
+      // Approved apps are publicly readable for zero-login discovery & downloads
+      allow read: if resource.data.status == 'approved'
+        || (isSignedIn() && resource.data.developerUid == request.auth.uid)
+        || isSuperAdmin();
+
+      // Authenticated developers submit their own apps strictly in 'pending' status
+      // with mandatory PECA/legal consent timestamp recorded.
+      allow create: if isSignedIn()
+        && request.resource.data.developerUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.consentAccepted == true
+        && request.resource.data.consentAcceptedAt is string;
+
+      // Developers may edit/update only their own apps (returns to 'pending' for review).
+      // Only Super Admin can approve/publish or modify rating/download counters.
+      allow update: if isSuperAdmin()
+        || (
+          isSignedIn()
+          && resource.data.developerUid == request.auth.uid
+          && request.resource.data.developerUid == request.auth.uid
+          && request.resource.data.status == 'pending'
+          && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['downloadsCount', 'rating', 'reviewsCount'])
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // Default deny everything else (no public billing, wallet, or purchase collections)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Pak App Store",
+  "description": "Pakistan's multi-developer Android app marketplace with bilingual Urdu and English support, EasyPaisa/JazzCash receipt checkout, automated security scanning, and developer payout tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
