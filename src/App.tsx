@@ -9,6 +9,7 @@ import { AppPrivacyPage } from './pages/AppPrivacyPage';
 import { LegalPage } from './pages/LegalPage';
 import { DeveloperPortalPage } from './pages/DeveloperPortalPage';
 import { StealthAdminPage } from './pages/StealthAdminPage';
+import { GoogleSignInModal } from './components/GoogleSignInModal';
 
 const SECRET_ADMIN_PATH = (import.meta.env.VITE_SECRET_ADMIN_PATH || '/ctrl-vault-9921-x7').replace(/\/+$/, '');
 
@@ -60,6 +61,7 @@ function AppRouter() {
     return (
       <>
         <StealthAdminPage />
+        <GoogleSignInModal />
         <ToastBar />
       </>
     );
@@ -139,6 +141,7 @@ function AppRouter() {
       <Navbar currentPath={normalized} onNavigate={navigate} />
       <main className="flex-1">{content}</main>
       <Footer onNavigate={navigate} />
+      <GoogleSignInModal />
       <ToastBar />
     </div>
   );

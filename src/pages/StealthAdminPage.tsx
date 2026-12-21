@@ -386,7 +386,7 @@ export function StealthAdminPage() {
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
                   Paste Google AdSense &lt;ins&gt; tags, Adsterra &lt;script&gt; banners, Monetag snippets, or custom
-                  HTML. Each ad renders inside an isolated sandboxed iframe across the site.
+                  HTML. Ad scripts execute live inside responsive, centered containers so impressions track accurately.
                 </p>
               </div>
               <label className="inline-flex items-center gap-3 cursor-pointer shrink-0 select-none bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5">

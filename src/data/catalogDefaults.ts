@@ -2,12 +2,17 @@ import type { StoreApp, StoreSettings, WebAdsConfig } from '../types';
 
 export const HERO_BANNER_IMAGE = '/src/assets/images/hero_pak_store_1797669394740.jpg';
 
+// Live Adsterra Ad Codes (editable anytime from /ctrl-vault-9921-x7 → Ads & Monetization)
+export const ADSTERRA_BANNER_320X50 = `<script>atOptions = {'key' : 'd505100d6f407b7e01b7c13b6d45033e','format' : 'iframe','height' : 50,'width' : 320,'params' : {}};</script><script data-cfasync="false" src="https://bauval.org"></script>`;
+
+export const ADSTERRA_NATIVE_BANNER = `<script async fetchpriority="high" data-cfasync="false" src="https://bauval.org"></script><div id="container-008e35a482f3c0b31c75c918baa94ceb"></div>`;
+
 export const DEFAULT_WEB_ADS: WebAdsConfig = {
   enabled: true,
-  topBannerCode: '',
-  inFeedCode: '',
-  appDetailsCode: '',
-  privacyBannerCode: '',
+  topBannerCode: ADSTERRA_BANNER_320X50,
+  inFeedCode: ADSTERRA_NATIVE_BANNER,
+  appDetailsCode: ADSTERRA_BANNER_320X50,
+  privacyBannerCode: ADSTERRA_NATIVE_BANNER,
 };
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {

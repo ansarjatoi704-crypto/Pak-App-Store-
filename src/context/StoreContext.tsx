@@ -10,7 +10,12 @@ import {
   onSnapshot,
   increment,
 } from 'firebase/firestore';
-import { auth, db, signInWithGoogle, signOutUser } from '../lib/firebase';
+import {
+  auth,
+  db,
+  checkGoogleRedirectResult,
+  signOutUser,
+} from '../lib/firebase';
 import { DEFAULT_STORE_SETTINGS, DEFAULT_WEB_ADS, INITIAL_APPS } from '../data/catalogDefaults';
 import type {
   Language,
@@ -27,6 +32,8 @@ interface StoreContextValue {
   profile: UserProfile | null;
   authLoading: boolean;
   loginWithGoogle: () => Promise<FirebaseUser | null>;
+  signInModalOpen: boolean;
+  closeSignInModal: () => void;
   logout: () => Promise<void>;
   apps: StoreApp[];
   storeSettings: StoreSettings;
@@ -63,6 +70,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [signInModalOpen, setSignInModalOpen] = useState(false);
 
   const [apps, setApps] = useState<StoreApp[]>(INITIAL_APPS);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
@@ -101,8 +109,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     document.title = `${storeSettings.storeNameEn} — ${storeSettings.storeNameUr}`;
   }, [storeSettings.storeNameEn, storeSettings.storeNameUr]);
 
-  // 1. Firebase Auth listener + Automatic Super Admin role bootstrap for ADMIN_EMAIL
+  // 1. Firebase Auth listener + Redirect fallback handler + Automatic Super Admin role bootstrap
   useEffect(() => {
+    void checkGoogleRedirectResult()
+      .then((res) => {
+        if (res?.user) {
+          showToast('Signed in with Google.', 'success');
+        }
+      })
+      .catch(() => {
+        // ignore if no redirect occurred
+      });
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
@@ -205,10 +223,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const data = snap.data() as Partial<WebAdsConfig>;
           setWebAds({
             enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
-            topBannerCode: data.topBannerCode || '',
-            inFeedCode: data.inFeedCode || '',
-            appDetailsCode: data.appDetailsCode || '',
-            privacyBannerCode: data.privacyBannerCode || '',
+            topBannerCode: data.topBannerCode?.trim() ? data.topBannerCode : DEFAULT_WEB_ADS.topBannerCode,
+            inFeedCode: data.inFeedCode?.trim() ? data.inFeedCode : DEFAULT_WEB_ADS.inFeedCode,
+            appDetailsCode: data.appDetailsCode?.trim() ? data.appDetailsCode : DEFAULT_WEB_ADS.appDetailsCode,
+            privacyBannerCode: data.privacyBannerCode?.trim()
+              ? data.privacyBannerCode
+              : DEFAULT_WEB_ADS.privacyBannerCode,
             updatedAt: data.updatedAt,
           });
         }
@@ -252,16 +272,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // ------------------------------------------------------------------
   // Auth Actions
   // ------------------------------------------------------------------
+  // Opens the clean centered in-app Google Sign-In modal (signInWithPopup primary flow)
   const loginWithGoogle = useCallback(async () => {
-    try {
-      const cred = await signInWithGoogle();
-      showToast('Signed in with Google.', 'success');
-      return cred.user;
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.', 'error');
-      return null;
-    }
-  }, [showToast]);
+    setSignInModalOpen(true);
+    return auth.currentUser;
+  }, []);
+
+  const closeSignInModal = useCallback(() => {
+    setSignInModalOpen(false);
+  }, []);
 
   const logout = useCallback(async () => {
     await signOutUser();
@@ -408,6 +427,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         profile,
         authLoading,
         loginWithGoogle,
+        signInModalOpen,
+        closeSignInModal,
         logout,
         apps,
         storeSettings,
