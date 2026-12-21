@@ -11,7 +11,7 @@ import { getFirestore } from 'firebase/firestore';
 
 export const firebaseConfig = {
   apiKey: 'AIzaSyBJ2F2dJbbePMyta3lvUDNUaagfrQSnxBw',
-  authDomain: 'firebaseapp.com',
+  authDomain: 'pak-app-store-d14ed.firebaseapp.com',
   projectId: 'pak-app-store-d14ed',
   storageBucket: 'pak-app-store-d14ed.firebasestorage.app',
   messagingSenderId: '14452085613',
