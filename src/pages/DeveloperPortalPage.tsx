@@ -7,9 +7,11 @@ import {
   AlertTriangle,
   Package,
   ExternalLink,
+  AlertCircle,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { uploadMediaFile } from '../lib/imagekit';
+import { AdBannerSlot } from '../components/AdBannerSlot';
 import type { AppCategory, SecurityScanReport } from '../types';
 
 interface DeveloperPortalPageProps {
@@ -19,24 +21,24 @@ interface DeveloperPortalPageProps {
 const APP_CATEGORIES: Exclude<AppCategory, 'All'>[] = ['Apps', 'Games', 'Social', 'Tools', 'Islamic', 'News'];
 
 export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
-  const { language, profile, apps, loginWithGoogle, submitApp, showToast } = useStore();
+  const { language, profile, apps, appsError, loginWithGoogle, submitApp, showToast } = useStore();
 
   const [activeTab, setActiveTab] = useState<'publish' | 'apps'>('publish');
 
-  // Publish Form Fields
+  // Publish Form Fields (zero dummy defaults or brand examples)
   const [name, setName] = useState('');
   const [nameUr, setNameUr] = useState('');
   const [packageName, setPackageName] = useState('');
   const [category, setCategory] = useState<Exclude<AppCategory, 'All'>>('Apps');
   const [versionName, setVersionName] = useState('1.0.0');
   const [versionCode, setVersionCode] = useState(1);
-  const [sizeMb, setSizeMb] = useState('25 MB');
+  const [sizeMb, setSizeMb] = useState('');
   const [shortDescription, setShortDescription] = useState('');
   const [description, setDescription] = useState('');
   const [releaseNotes, setReleaseNotes] = useState('');
   const [apkDownloadUrl, setApkDownloadUrl] = useState('');
   const [hasInAppPurchasesNote, setHasInAppPurchasesNote] = useState(false);
-  const [iconUrl, setIconUrl] = useState('/src/assets/images/icon_nazara_1797669394876.jpg');
+  const [iconUrl, setIconUrl] = useState('');
   const [uploadingIcon, setUploadingIcon] = useState(false);
 
   // Built-in App Privacy Policy Hosting & Generator
@@ -56,6 +58,7 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
   // MANDATORY unchecked Legal & PECA consent checkbox
   const [consentChecked, setConsentChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const myApps = useMemo(
     () => (profile ? apps.filter((a) => a.developerUid === profile.uid) : []),
@@ -68,7 +71,7 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
     try {
       const res = await uploadMediaFile(file, '/pak-app-store/icons');
       setIconUrl(res.url);
-      showToast('App icon ready.', 'success');
+      showToast(language === 'ur' ? 'ایپ آئیکن اپلوڈ ہو گیا۔' : 'App icon uploaded.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Icon upload failed.', 'error');
     } finally {
@@ -78,7 +81,12 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
 
   const runSecurityScan = async (): Promise<SecurityScanReport | null> => {
     if (!name.trim() || !packageName.trim() || !description.trim()) {
-      showToast('Fill App Name, Package Name, and Description before scanning.', 'error');
+      showToast(
+        language === 'ur'
+          ? 'اسکین سے پہلے ایپ کا نام، پیکیج نیم اور تفصیل درج کریں۔'
+          : 'Fill App Name, Package Name, and Description before scanning.',
+        'error'
+      );
       return null;
     }
     setScanning(true);
@@ -107,14 +115,11 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || 'Security scan failed.');
         setScanReport(data as SecurityScanReport);
-        showToast('VirusTotal & Gemini AI Content Guard scan completed.', 'success');
+        showToast('Security scan completed.', 'success');
         return data as SecurityScanReport;
       }
       throw new Error('STATIC_SPA_MODE');
-    } catch (err) {
-      if (err instanceof Error && err.message !== 'STATIC_SPA_MODE' && !err.message.includes('fetch')) {
-        // Real server error — fall back cleanly only on missing backend
-      }
+    } catch {
       const trimmedUrl = apkDownloadUrl.trim();
       const validHttps = /^https:\/\//i.test(trimmedUrl);
       const flaggedHost = /(bit\.ly|tinyurl\.com|ngrok|free-hack|mod-apk-crack|malware)/i.test(trimmedUrl);
@@ -161,6 +166,8 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    setSubmitError(null);
+
     if (!consentChecked) {
       showToast('You must agree to the Privacy Policy, Terms & PECA Responsibility Agreement.', 'error');
       return;
@@ -173,36 +180,39 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
     setSubmitting(true);
     try {
       const report = scanReport || (await runSecurityScan());
-      const slug = name
+      const slugBase = name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/(^-|-$)/g, '');
+      const slug = slugBase ? `${slugBase}` : `app-${Date.now()}`;
 
       await submitApp({
-        slug: slug || `app-${Date.now()}`,
+        slug,
         packageName: packageName.trim(),
         name: name.trim(),
-        nameUr: nameUr.trim() || undefined,
+        ...(nameUr.trim() ? { nameUr: nameUr.trim() } : {}),
         developerUid: profile.uid,
         developerName: profile.displayName,
         developerEmail: profile.email,
         category,
-        shortDescription: shortDescription.trim() || description.slice(0, 120),
+        shortDescription: shortDescription.trim() || description.trim().slice(0, 120),
         description: description.trim(),
-        iconUrl,
-        screenshots: [iconUrl],
-        rating: 4.8,
-        reviewsCount: 1,
+        iconUrl: iconUrl.trim(),
+        screenshots: iconUrl.trim() ? [iconUrl.trim()] : [],
+        rating: 0,
+        reviewsCount: 0,
         downloadsCount: 0,
-        downloadsLabel: '10+',
-        sizeMb: sizeMb.trim() || '20 MB',
+        downloadsLabel: '0',
+        sizeMb: sizeMb.trim() || '—',
         versionName: versionName.trim() || '1.0.0',
         versionCode: Number(versionCode) || 1,
         apkDownloadUrl: apkDownloadUrl.trim(),
         releaseNotes: releaseNotes.trim(),
         hasInAppPurchasesNote,
         privacyMode,
-        privacyPolicyUrl: privacyMode === 'external_url' ? privacyPolicyUrl.trim() : undefined,
+        ...(privacyMode === 'external_url' && privacyPolicyUrl.trim()
+          ? { privacyPolicyUrl: privacyPolicyUrl.trim() }
+          : {}),
         privacyFlags: {
           collectsEmail,
           usesCameraOrMic,
@@ -214,20 +224,33 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
         },
         consentAccepted: true,
         consentAcceptedAt: new Date().toISOString(),
-        securityReport: report || undefined,
+        ...(report ? { securityReport: report } : {}),
       });
 
+      // Only reset the form AFTER Firestore confirms the document was saved!
       setName('');
       setNameUr('');
       setPackageName('');
+      setSizeMb('');
       setShortDescription('');
       setDescription('');
       setReleaseNotes('');
       setApkDownloadUrl('');
+      setIconUrl('');
       setHasInAppPurchasesNote(false);
+      setPrivacyPolicyUrl('');
       setScanReport(null);
       setConsentChecked(false);
       setActiveTab('apps');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save app to Firestore. Check your connection and Firestore rules.';
+      setSubmitError(
+        `App could not be saved to Firestore (${msg}). Ensure the updated firestore.rules are published in Firebase Console.`
+      );
+      showToast(`Submission failed: ${msg}`, 'error');
     } finally {
       setSubmitting(false);
     }
@@ -235,7 +258,7 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
 
   if (!profile) {
     return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-8">
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-5">
           <Package className="w-12 h-12 text-emerald-700 mx-auto" />
           <div className="space-y-2">
@@ -243,8 +266,9 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
               {language === 'ur' ? 'ڈویلپر پورٹل' : 'Developer Publishing Portal'}
             </h1>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              Publish your Android app listing completely free with hosted Privacy Policy pages, automated VirusTotal +
-              Gemini AI safety screening, and a read-only update check endpoint.
+              {language === 'ur'
+                ? 'اپنی اینڈرائیڈ ایپ بالکل مفت شائع کریں۔ ہر ایپ کی پرائیویسی پالیسی اور محفوظ اپڈیٹ API لنک خودکار طور پر تیار ہوتا ہے۔'
+                : 'Publish your Android app listing completely free with hosted Privacy Policy pages, automated safety screening, and a read-only update check endpoint.'}
             </p>
           </div>
           <button
@@ -252,9 +276,10 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
             onClick={() => void loginWithGoogle()}
             className="px-6 py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
           >
-            Sign in with Google
+            {language === 'ur' ? 'گوگل کے ذریعے سائن ان کریں' : 'Sign in with Google'}
           </button>
         </div>
+        <AdBannerSlot slot="bottom" />
       </div>
     );
   }
@@ -273,8 +298,8 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
 
         <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0">
           {[
-            { id: 'publish' as const, label: 'Publish App' },
-            { id: 'apps' as const, label: `My Apps (${myApps.length})` },
+            { id: 'publish' as const, label: language === 'ur' ? 'ایپ شائع کریں' : 'Publish App' },
+            { id: 'apps' as const, label: `${language === 'ur' ? 'میری ایپس' : 'My Apps'} (${myApps.length})` },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -290,44 +315,68 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
         </div>
       </div>
 
+      {appsError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-2.5 text-xs text-rose-900">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{appsError}</span>
+        </div>
+      )}
+
       {activeTab === 'publish' && (
         <form onSubmit={handlePublish} className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-7">
+          {submitError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-2.5 text-xs text-rose-900">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           {/* Core App Info */}
           <div className="space-y-4">
-            <h2 className="font-display text-lg font-bold text-slate-900">1. Application Metadata & Download Link</h2>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {language === 'ur' ? '1. ایپ کی تفصیلات اور ڈاؤنلوڈ لنک' : '1. Application Metadata & Download Link'}
+            </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">App Name (English) *</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'ایپ کا نام (انگریزی) *' : 'App Name (English) *'}
+                </label>
                 <input
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Nazara"
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                  placeholder="App Name"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm placeholder:text-slate-400"
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">App Name (Urdu optional)</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'ایپ کا نام (اردو اختیاری)' : 'App Name (Urdu optional)'}
+                </label>
                 <input
                   value={nameUr}
                   onChange={(e) => setNameUr(e.target.value)}
-                  placeholder="نظارہ"
+                  placeholder="ایپ کا نام"
                   dir="rtl"
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm placeholder:text-slate-400"
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Android Package Name *</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'اینڈرائیڈ پیکیج نیم *' : 'Android Package Name *'}
+                </label>
                 <input
                   required
                   value={packageName}
                   onChange={(e) => setPackageName(e.target.value)}
-                  placeholder="com.studio.myapp"
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                  placeholder="Package Name"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num placeholder:text-slate-400"
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Category</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'کیٹیگری' : 'Category'}
+                </label>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value as Exclude<AppCategory, 'All'>)}
@@ -341,16 +390,21 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Version Name</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'ورژن نیم' : 'Version Name'}
+                </label>
                 <input
                   value={versionName}
                   onChange={(e) => setVersionName(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                  placeholder="1.0.0"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num placeholder:text-slate-400"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-slate-700 block mb-1">Version Code</label>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    {language === 'ur' ? 'ورژن کوڈ' : 'Version Code'}
+                  </label>
                   <input
                     type="number"
                     min={1}
@@ -360,30 +414,44 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-slate-700 block mb-1">APK Size</label>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    {language === 'ur' ? 'APK سائز' : 'APK Size'}
+                  </label>
                   <input
                     value={sizeMb}
                     onChange={(e) => setSizeMb(e.target.value)}
-                    placeholder="42 MB"
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                    placeholder="Size (MB)"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num placeholder:text-slate-400"
                   />
                 </div>
               </div>
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  External APK or Play Store Download URL *
+                  {language === 'ur'
+                    ? 'ڈائریکٹ APK یا پلے اسٹور ڈاؤنلوڈ لنک *'
+                    : 'External APK or Play Store Download URL *'}
                 </label>
                 <input
                   required
                   type="url"
                   value={apkDownloadUrl}
                   onChange={(e) => setApkDownloadUrl(e.target.value)}
-                  placeholder="https://github.com/your-org/app/releases/download/v1.0/app.apk"
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                  placeholder="https://"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num placeholder:text-slate-400"
                 />
               </div>
               <div className="sm:col-span-2 flex items-center gap-4">
-                <img src={iconUrl} alt="Icon preview" className="w-14 h-14 rounded-2xl object-cover border border-slate-200" />
+                {iconUrl ? (
+                  <img
+                    src={iconUrl}
+                    alt="App icon preview"
+                    className="w-14 h-14 rounded-2xl object-cover border border-slate-200"
+                  />
+                ) : (
+                  <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center text-slate-400 shrink-0">
+                    <Package className="w-6 h-6" />
+                  </div>
+                )}
                 <label className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="file"
@@ -392,27 +460,42 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
                     onChange={(e) => void handleIconUpload(e.target.files?.[0])}
                   />
                   {uploadingIcon ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  <span>Upload App Icon (ImageKit)</span>
+                  <span>{language === 'ur' ? 'ایپ آئیکن اپلوڈ کریں' : 'Upload App Icon (ImageKit)'}</span>
                 </label>
               </div>
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Short Summary</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'مختصر تعارف' : 'Short Summary'}
+                </label>
                 <input
                   value={shortDescription}
                   onChange={(e) => setShortDescription(e.target.value)}
-                  placeholder="One-line highlight shown on app cards"
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                  placeholder={language === 'ur' ? 'مختصر تعارف' : 'Short Summary'}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm placeholder:text-slate-400"
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Full Description *</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'مکمل تفصیل *' : 'Full Description *'}
+                </label>
                 <textarea
                   required
                   rows={3}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Describe your app features, compatibility, and what makes it valuable..."
-                  className="w-full p-3 rounded-lg border border-slate-300 text-sm"
+                  placeholder={language === 'ur' ? 'ایپ کی تفصیل لکھیں' : 'Full Description'}
+                  className="w-full p-3 rounded-lg border border-slate-300 text-sm placeholder:text-slate-400"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {language === 'ur' ? 'ریلیز نوٹس (اختیاری)' : 'Release Notes (optional)'}
+                </label>
+                <input
+                  value={releaseNotes}
+                  onChange={(e) => setReleaseNotes(e.target.value)}
+                  placeholder={language === 'ur' ? 'اس ورژن میں نیا کیا ہے' : 'Release Notes'}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm placeholder:text-slate-400"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -467,8 +550,8 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
                 type="url"
                 value={privacyPolicyUrl}
                 onChange={(e) => setPrivacyPolicyUrl(e.target.value)}
-                placeholder="https://yourdomain.com/privacy-policy"
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                placeholder="https://"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm placeholder:text-slate-400"
               />
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs text-slate-700">
@@ -497,7 +580,7 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
             )}
           </div>
 
-          {/* 3. Automated VirusTotal + Gemini AI Content Guard */}
+          {/* 3. Automated Security Scan */}
           <div className="space-y-4 pt-6 border-t border-slate-200">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -579,7 +662,7 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
             className="w-full py-3.5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>Publish App</span>
+            <span>{language === 'ur' ? 'ایپ شائع کریں' : 'Publish App'}</span>
           </button>
         </form>
       )}
@@ -588,21 +671,36 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
         <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
           {myApps.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">
-              You have not published any apps under this Google account yet.
+              {language === 'ur'
+                ? 'آپ نے ابھی تک اس گوگل اکاؤنٹ سے کوئی ایپ شائع نہیں کی۔'
+                : 'You have not published any apps under this Google account yet.'}
             </div>
           ) : (
             myApps.map((app) => (
               <div key={app.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <img src={app.iconUrl} alt={app.name} className="w-12 h-12 rounded-xl object-cover border border-slate-200" />
-                  <div>
-                    <div className="font-bold text-sm text-slate-900">{app.name}</div>
-                    <div className="text-xs text-slate-500 font-mono-num">
-                      {app.packageName} · v{app.versionName} (code {app.versionCode})
+                <div className="flex items-center gap-4 min-w-0">
+                  {app.iconUrl ? (
+                    <img
+                      src={app.iconUrl}
+                      alt={app.name}
+                      className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                      <Package className="w-5 h-5" />
                     </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm text-slate-900 truncate">{app.name}</div>
+                    <div className="text-xs text-slate-500 font-mono-num truncate">
+                      {app.packageName} · v{app.versionName} · {(app.downloadsCount || 0).toLocaleString()} downloads
+                    </div>
+                    {app.status === 'rejected' && app.rejectionReason && (
+                      <div className="text-xs text-rose-700 mt-1">{app.rejectionReason}</div>
+                    )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
                   <span
                     className={`text-xs font-semibold px-2.5 py-1 rounded-md border ${
                       app.status === 'approved'
@@ -636,6 +734,8 @@ export function DeveloperPortalPage({ onNavigate }: DeveloperPortalPageProps) {
           )}
         </div>
       )}
+
+      <AdBannerSlot slot="bottom" />
     </div>
   );
 }

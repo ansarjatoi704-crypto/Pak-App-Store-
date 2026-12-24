@@ -153,6 +153,8 @@ export function AppPrivacyPage({ app, onBack }: AppPrivacyPageProps) {
           </div>
         )}
       </article>
+
+      <AdBannerSlot slot="bottom" />
     </div>
   );
 }

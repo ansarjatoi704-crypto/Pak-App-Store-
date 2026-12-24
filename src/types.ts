@@ -53,7 +53,7 @@ export interface StoreApp {
   rating: number;
   reviewsCount: number;
   downloadsCount: number;
-  downloadsLabel: string;
+  downloadsLabel?: string;
   sizeMb: string;
   versionName: string;
   versionCode: number;
@@ -80,7 +80,9 @@ export interface WebAdsConfig {
   topBannerCode: string;
   inFeedCode: string;
   appDetailsCode: string;
+  appDetailsBottomCode?: string;
   privacyBannerCode: string;
+  bottomBannerCode?: string;
   updatedAt?: string;
 }
 

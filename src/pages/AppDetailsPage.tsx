@@ -7,6 +7,7 @@ import {
   Star,
   CheckCircle2,
   Share2,
+  Package,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { COPY, getText, isValidHttpUrl } from '../lib/i18n';
@@ -28,6 +29,7 @@ export function AppDetailsPage({
 }: AppDetailsPageProps) {
   const { language, incrementAppDownload, showToast } = useStore();
   const t = COPY[language];
+  const realDownloads = (app.downloadsCount || 0).toLocaleString();
 
   const handleDownloadApk = async () => {
     await incrementAppDownload(app.id);
@@ -87,15 +89,19 @@ export function AppDetailsPage({
 
       {/* Main Play Store-Style Header Card */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-7">
-        {/* 1 & 2. High-res rounded App Icon + Large Bold App Name + Clickable Developer Name */}
+        {/* Top Header: High-res rounded App Icon + Large Bold App Name + Clickable Developer Name */}
         <div className="flex items-start gap-5 sm:gap-6">
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl overflow-hidden shrink-0 bg-slate-100 border border-slate-200 shadow-sm">
-            <img
-              src={app.iconUrl}
-              alt={app.name}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
+          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl overflow-hidden shrink-0 bg-slate-100 border border-slate-200 shadow-sm flex items-center justify-center">
+            {app.iconUrl ? (
+              <img
+                src={app.iconUrl}
+                alt={app.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <Package className="w-10 h-10 text-slate-400" />
+            )}
           </div>
           <div className="min-w-0 flex-1 pt-1 space-y-1.5">
             <h1 className="font-display text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
@@ -114,25 +120,37 @@ export function AppDetailsPage({
               <span className="font-mono-num">v{app.versionName}</span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-700 font-semibold">{t.free}</span>
+              {app.status !== 'approved' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-700 font-semibold capitalize">{app.status}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        {/* 3. Horizontal 4-Item Stats & Privacy Policy Bar */}
+        {/* Horizontal 4-Item Stats & Privacy Policy Bar */}
         <div className="grid grid-cols-2 sm:grid-cols-4 border-y border-slate-200 py-4 gap-y-4 sm:gap-y-0">
           <div className="flex flex-col items-center justify-center px-3 sm:border-e border-slate-200">
             <div className="flex items-center gap-1 font-mono-num text-base sm:text-lg font-bold text-slate-900">
-              <span>{app.rating.toFixed(1)}</span>
-              <Star className="w-4 h-4 fill-slate-900 text-slate-900" />
+              {app.reviewsCount > 0 ? (
+                <>
+                  <span>{app.rating.toFixed(1)}</span>
+                  <Star className="w-4 h-4 fill-slate-900 text-slate-900" />
+                </>
+              ) : (
+                <span>{language === 'ur' ? 'نیا' : 'New'}</span>
+              )}
             </div>
             <span className="text-xs text-slate-500 mt-0.5 font-mono-num">
-              {app.reviewsCount.toLocaleString()} {t.reviews}
+              {(app.reviewsCount || 0).toLocaleString()} {t.reviews}
             </span>
           </div>
 
           <div className="flex flex-col items-center justify-center px-3 sm:border-e border-slate-200">
             <div className="font-mono-num text-base sm:text-lg font-bold text-slate-900">
-              {app.downloadsLabel}
+              {realDownloads}
             </div>
             <span className="text-xs text-slate-500 mt-0.5">{t.downloads}</span>
           </div>
@@ -156,7 +174,7 @@ export function AppDetailsPage({
           </div>
         </div>
 
-        {/* 4. Zero-Login Free Download + Prominent Share Button */}
+        {/* Zero-Login Free Download + Prominent Share Button */}
         <div className="space-y-3">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
@@ -182,7 +200,7 @@ export function AppDetailsPage({
         </div>
       </div>
 
-      {/* Placement 3: App Details Ad Banner (directly below 4-item stats bar & Download/Share buttons, above reviews/about) */}
+      {/* App Details Top Ad Banner */}
       <AdBannerSlot slot="appDetails" />
 
       {/* Screenshots Gallery */}
@@ -256,6 +274,9 @@ export function AppDetailsPage({
           </div>
         </section>
       </div>
+
+      {/* Extra Bottom Ad Banner on App Details Page */}
+      <AdBannerSlot slot="appDetailsBottom" />
     </div>
   );
 }

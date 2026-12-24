@@ -8,6 +8,8 @@ import {
   Package,
   Megaphone,
   Save,
+  Trash2,
+  AlertCircle,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -39,7 +41,9 @@ export function StealthAdminPage() {
     webAds,
     saveWebAds,
     apps,
+    appsError,
     reviewApp,
+    deleteApp,
     showToast,
   } = useStore();
 
@@ -54,7 +58,10 @@ export function StealthAdminPage() {
   const [verifying, setVerifying] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'ads' | 'apps' | 'branding_legal'>('ads');
+  const [activeTab, setActiveTab] = useState<'ads' | 'apps' | 'branding_legal'>('apps');
+  const [appFilter, setAppFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
 
   const [adsDraft, setAdsDraft] = useState<WebAdsConfig>(webAds);
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(storeSettings);
@@ -193,7 +200,44 @@ export function StealthAdminPage() {
   };
 
   const pendingApps = useMemo(() => apps.filter((a) => a.status === 'pending'), [apps]);
-  const liveAppsCount = useMemo(() => apps.filter((a) => a.status === 'approved').length, [apps]);
+  const approvedApps = useMemo(() => apps.filter((a) => a.status === 'approved'), [apps]);
+  const rejectedApps = useMemo(() => apps.filter((a) => a.status === 'rejected'), [apps]);
+
+  const visibleApps = useMemo(() => {
+    switch (appFilter) {
+      case 'pending':
+        return pendingApps;
+      case 'approved':
+        return approvedApps;
+      case 'rejected':
+        return rejectedApps;
+      case 'all':
+        return apps;
+    }
+  }, [appFilter, apps, pendingApps, approvedApps, rejectedApps]);
+
+  const handleReview = async (appId: string, status: 'approved' | 'rejected', reason?: string) => {
+    setActionBusyId(appId);
+    try {
+      await reviewApp(appId, status, reason);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update app status in Firestore.', 'error');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleDelete = async (appId: string) => {
+    setActionBusyId(appId);
+    try {
+      await deleteApp(appId);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete app from Firestore.', 'error');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   // Dual-Lock Gate Screen
   if (!adminToken) {
@@ -249,8 +293,7 @@ export function StealthAdminPage() {
               </label>
               {isClaimMode && (
                 <p className="text-[11px] text-amber-300">
-                  ADMIN_PIN env secret is not set yet. Claim a 6-digit PIN for this session or set ADMIN_PIN in Settings
-                  → Secrets.
+                  First-run setup: choose a 6-digit PIN saved securely in app_config/admin_security.
                 </p>
               )}
             </div>
@@ -322,6 +365,13 @@ export function StealthAdminPage() {
       </header>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {appsError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-2.5 text-xs text-rose-900">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{appsError}</span>
+          </div>
+        )}
+
         {/* Clean Directory KPI Overview */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -336,7 +386,7 @@ export function StealthAdminPage() {
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="text-xs text-slate-500">Published Free Apps</div>
-            <div className="font-mono-num text-xl font-extrabold text-slate-900 mt-1">{liveAppsCount}</div>
+            <div className="font-mono-num text-xl font-extrabold text-slate-900 mt-1">{approvedApps.length}</div>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="text-xs text-slate-500">Pending Apps Queue</div>
@@ -347,8 +397,8 @@ export function StealthAdminPage() {
         {/* Navigation Tabs */}
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-slate-200 pb-2">
           {[
-            { id: 'ads' as const, label: 'Ads & Monetization', icon: Megaphone },
             { id: 'apps' as const, label: `Pending Apps (${pendingApps.length})`, icon: Package },
+            { id: 'ads' as const, label: 'Ads & Monetization', icon: Megaphone },
             { id: 'branding_legal' as const, label: 'Store Branding & Legal', icon: FileText },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -370,7 +420,160 @@ export function StealthAdminPage() {
           })}
         </div>
 
-        {/* TAB 1: Ads & Monetization (app_config/web_ads) */}
+        {/* TAB 1: Apps Queue & Full Directory Management */}
+        {activeTab === 'apps' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'pending', label: `Pending (${pendingApps.length})` },
+                  { id: 'approved', label: `Approved (${approvedApps.length})` },
+                  { id: 'rejected', label: `Rejected (${rejectedApps.length})` },
+                  { id: 'all', label: `All (${apps.length})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setAppFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                    appFilter === f.id
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {visibleApps.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+                No {appFilter === 'all' ? '' : `${appFilter} `}apps found in Firestore.
+              </div>
+            ) : (
+              visibleApps.map((app) => {
+                const isBusy = actionBusyId === app.id;
+                return (
+                  <div key={app.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start gap-4 min-w-0">
+                        {app.iconUrl ? (
+                          <img
+                            src={app.iconUrl}
+                            alt={app.name}
+                            className="w-14 h-14 rounded-2xl object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                            <Package className="w-6 h-6" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-bold text-base text-slate-900 truncate">{app.name}</h3>
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                                app.status === 'approved'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : app.status === 'pending'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                              }`}
+                            >
+                              {app.status}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 font-mono-num">
+                            {app.packageName} · v{app.versionName} · {(app.downloadsCount || 0).toLocaleString()} downloads · by {app.developerName}
+                          </p>
+                          <p className="text-xs text-slate-600 mt-1">
+                            Consent recorded: {app.consentAcceptedAt}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <a
+                          href={app.apkDownloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"
+                        >
+                          <span>Test APK</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                        {app.status !== 'approved' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReview(app.id, 'approved')}
+                            className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                          >
+                            Approve & Publish
+                          </button>
+                        )}
+                        {app.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReview(app.id, 'rejected', 'Policy or security check failed.')}
+                            className="px-3.5 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        )}
+                        {confirmDeleteId === app.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDelete(app.id)}
+                              className="px-3 py-2 rounded-lg bg-rose-700 text-white text-xs font-bold hover:bg-rose-800 cursor-pointer"
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteId(app.id)}
+                            title="Delete app from Firestore"
+                            className="px-2.5 py-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {app.securityReport && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-xl p-4">
+                        <div>
+                          <strong>VirusTotal:</strong> {app.securityReport.virusTotal.status} —{' '}
+                          {app.securityReport.virusTotal.summary}
+                        </div>
+                        <div>
+                          <strong>Gemini Guard:</strong> {app.securityReport.geminiGuard.verdict} (Risk{' '}
+                          {app.securityReport.geminiGuard.riskScore}/100) — {app.securityReport.geminiGuard.summary}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: Ads & Monetization (app_config/web_ads) */}
         {activeTab === 'ads' && (
           <form
             onSubmit={(e) => {
@@ -385,8 +588,8 @@ export function StealthAdminPage() {
                   Web Advertising Controller (app_config/web_ads)
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Paste Google AdSense &lt;ins&gt; tags, Adsterra &lt;script&gt; banners, Monetag snippets, or custom
-                  HTML. Ad scripts execute live inside responsive, centered containers so impressions track accurately.
+                  Paste Adsterra, AdSense, or Monetag snippets. 320×50 atOptions banners run in isolated unsandboxed
+                  frames so multiple banners on the same page track impressions accurately without colliding.
                 </p>
               </div>
               <label className="inline-flex items-center gap-3 cursor-pointer shrink-0 select-none bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5">
@@ -414,53 +617,75 @@ export function StealthAdminPage() {
             <div className="space-y-5">
               <div>
                 <label className="text-xs font-bold text-slate-800 block mb-1.5">
-                  1. Top Banner Ad Code (Home Page — below category bar & hero)
+                  1. Top Banner Ad Code (Home Page — below hero)
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={adsDraft.topBannerCode}
                   onChange={(e) => setAdsDraft({ ...adsDraft, topBannerCode: e.target.value })}
-                  placeholder={`<ins class="adsbygoogle" ...></ins>\n<script>(adsbygoogle = window.adsbygoogle || []).push({});</script>`}
-                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white"
                 />
               </div>
 
               <div>
                 <label className="text-xs font-bold text-slate-800 block mb-1.5">
-                  2. In-Feed Ad Code (Home Page — between rows of app cards)
+                  2. In-Feed Native Ad Code (Home Page — between rows of app cards)
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={adsDraft.inFeedCode}
                   onChange={(e) => setAdsDraft({ ...adsDraft, inFeedCode: e.target.value })}
-                  placeholder="Paste AdSense / Adsterra / Monetag banner script or HTML..."
-                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white"
                 />
               </div>
 
               <div>
                 <label className="text-xs font-bold text-slate-800 block mb-1.5">
-                  3. App Details Ad Code (Below 4-item stats bar & Download/Share buttons)
+                  3. App Details Top Ad Code (Below Download / Share buttons)
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={adsDraft.appDetailsCode}
                   onChange={(e) => setAdsDraft({ ...adsDraft, appDetailsCode: e.target.value })}
-                  placeholder="Paste AdSense / Adsterra / Monetag banner script or HTML..."
-                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white"
                 />
               </div>
 
               <div>
                 <label className="text-xs font-bold text-slate-800 block mb-1.5">
-                  4. Privacy Policy Page Ad Code (Top of /privacy/[app-slug])
+                  4. App Details Bottom Ad Code (Below About & Security section)
+                </label>
+                <textarea
+                  rows={3}
+                  value={adsDraft.appDetailsBottomCode || ''}
+                  onChange={(e) => setAdsDraft({ ...adsDraft, appDetailsBottomCode: e.target.value })}
+                  placeholder="Optional separate Adsterra Native Banner / AdSense snippet"
+                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num placeholder:text-slate-400 focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-800 block mb-1.5">
+                  5. Privacy & Legal Pages Top Ad Code
                 </label>
                 <textarea
                   rows={3}
                   value={adsDraft.privacyBannerCode}
                   onChange={(e) => setAdsDraft({ ...adsDraft, privacyBannerCode: e.target.value })}
-                  placeholder="Optional header banner script for hosted app privacy pages..."
-                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-800 block mb-1.5">
+                  6. Footer / Bottom Banner Ad Code (Home, Developer Portal & Legal pages)
+                </label>
+                <textarea
+                  rows={3}
+                  value={adsDraft.bottomBannerCode || ''}
+                  onChange={(e) => setAdsDraft({ ...adsDraft, bottomBannerCode: e.target.value })}
+                  placeholder="Optional separate 320×50 or responsive banner snippet"
+                  className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-mono-num placeholder:text-slate-400 focus:bg-white"
                 />
               </div>
             </div>
@@ -478,71 +703,6 @@ export function StealthAdminPage() {
               </button>
             </div>
           </form>
-        )}
-
-        {/* TAB 2: Pending Apps & Updates Queue */}
-        {activeTab === 'apps' && (
-          <div className="space-y-4">
-            {pendingApps.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
-                No pending app submissions awaiting review.
-              </div>
-            ) : (
-              pendingApps.map((app) => (
-                <div key={app.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="flex items-start gap-4">
-                      <img src={app.iconUrl} alt={app.name} className="w-14 h-14 rounded-2xl object-cover border" />
-                      <div>
-                        <h3 className="font-bold text-base text-slate-900">{app.name}</h3>
-                        <p className="text-xs text-slate-500 font-mono-num">
-                          {app.packageName} · v{app.versionName} · by {app.developerName}
-                        </p>
-                        <p className="text-xs text-slate-600 mt-1">Consent recorded: {app.consentAcceptedAt}</p>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={app.apkDownloadUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"
-                      >
-                        <span>Test APK</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => void reviewApp(app.id, 'approved')}
-                        className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
-                      >
-                        Approve & Publish
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void reviewApp(app.id, 'rejected', 'Policy or security check failed.')}
-                        className="px-3.5 py-2 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                  {app.securityReport && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-xl p-4">
-                      <div>
-                        <strong>VirusTotal:</strong> {app.securityReport.virusTotal.status} —{' '}
-                        {app.securityReport.virusTotal.summary}
-                      </div>
-                      <div>
-                        <strong>Gemini Guard:</strong> {app.securityReport.geminiGuard.verdict} (Risk{' '}
-                        {app.securityReport.geminiGuard.riskScore}/100) — {app.securityReport.geminiGuard.summary}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
         )}
 
         {/* TAB 3: Store Branding & Footer Legal Editor */}

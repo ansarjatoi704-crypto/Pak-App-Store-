@@ -46,7 +46,7 @@ service cloud.firestore {
     }
 
     match /app_config/{docId} {
-      allow read: if true;
+      allow read: if docId != 'admin_security';
       allow write: if isSuperAdmin();
     }
 
@@ -77,21 +77,26 @@ service cloud.firestore {
 
     // --- 3. Free App Directory Catalog ---
     match /apps/{appId} {
-      // Approved apps are publicly readable for zero-login discovery & downloads
+      // Approved apps are publicly readable for zero-login discovery & downloads.
+      // Signed-in developers can read all of their own apps (pending, approved, rejected).
+      // Super Admin can read all apps across the entire directory.
       allow read: if resource.data.status == 'approved'
         || (isSignedIn() && resource.data.developerUid == request.auth.uid)
         || isSuperAdmin();
 
       // Authenticated developers submit their own apps strictly in 'pending' status
-      // with mandatory PECA/legal consent timestamp recorded.
+      // with mandatory PECA/legal consent timestamp and real initial downloadsCount == 0.
       allow create: if isSignedIn()
         && request.resource.data.developerUid == request.auth.uid
         && request.resource.data.status == 'pending'
         && request.resource.data.consentAccepted == true
-        && request.resource.data.consentAcceptedAt is string;
+        && request.resource.data.consentAcceptedAt is string
+        && (!('downloadsCount' in request.resource.data) || request.resource.data.downloadsCount == 0);
 
-      // Developers may edit/update only their own apps (returns to 'pending' for review).
-      // Only Super Admin can approve/publish or modify rating/download counters.
+      // Update permissions:
+      // 1) Super Admin can approve, reject, or update any app field.
+      // 2) Developers can edit only their own apps (returns to 'pending', cannot fake counters).
+      // 3) Anyone (including zero-login visitors) can increment downloadsCount by EXACTLY +1 on approved apps.
       allow update: if isSuperAdmin()
         || (
           isSignedIn()
@@ -100,6 +105,15 @@ service cloud.firestore {
           && request.resource.data.status == 'pending'
           && !request.resource.data.diff(resource.data).affectedKeys()
             .hasAny(['downloadsCount', 'rating', 'reviewsCount'])
+        )
+        || (
+          resource.data.status == 'approved'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['downloadsCount'])
+          && request.resource.data.downloadsCount is int
+          && (
+            (!('downloadsCount' in resource.data) && request.resource.data.downloadsCount == 1)
+            || (resource.data.downloadsCount is int && request.resource.data.downloadsCount == resource.data.downloadsCount + 1)
+          )
         );
 
       allow delete: if isSuperAdmin();

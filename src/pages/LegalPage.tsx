@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { AdBannerSlot } from '../components/AdBannerSlot';
 
 interface LegalPageProps {
   type: 'privacy' | 'terms' | 'ads';
@@ -45,6 +46,8 @@ export function LegalPage({ type, onBack }: LegalPageProps) {
         <span>{language === 'ur' ? 'واپس' : 'Back to Store'}</span>
       </button>
 
+      <AdBannerSlot slot="privacy" />
+
       <article className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-6">
         <div className="border-b border-slate-200 pb-5">
           <div className="text-xs font-medium text-emerald-700 mb-1">{storeName}</div>
@@ -66,6 +69,8 @@ export function LegalPage({ type, onBack }: LegalPageProps) {
           </div>
         </div>
       </article>
+
+      <AdBannerSlot slot="bottom" />
     </div>
   );
 }

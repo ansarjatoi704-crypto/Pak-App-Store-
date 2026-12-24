@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
@@ -6,17 +6,15 @@ import {
   getDoc,
   setDoc,
   updateDoc,
+  deleteDoc,
   addDoc,
   onSnapshot,
+  query,
+  where,
   increment,
 } from 'firebase/firestore';
-import {
-  auth,
-  db,
-  checkGoogleRedirectResult,
-  signOutUser,
-} from '../lib/firebase';
-import { DEFAULT_STORE_SETTINGS, DEFAULT_WEB_ADS, INITIAL_APPS } from '../data/catalogDefaults';
+import { auth, db, signInWithGooglePopup, signOutUser } from '../lib/firebase';
+import { DEFAULT_STORE_SETTINGS, DEFAULT_WEB_ADS } from '../data/catalogDefaults';
 import type {
   Language,
   StoreApp,
@@ -25,17 +23,46 @@ import type {
   WebAdsConfig,
 } from '../types';
 
+const STATIC_ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || 'aloneroot00@gmail.com')
+  .trim()
+  .toLowerCase();
+
+/**
+ * Recursively strips `undefined` values because Cloud Firestore rejects
+ * documents containing any `undefined` field value.
+ */
+function stripUndefined<T>(input: T): T {
+  if (Array.isArray(input)) {
+    return input.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (input && typeof input === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return input;
+}
+
 interface StoreContextValue {
   language: Language;
   setLanguage: (lang: Language) => void;
   firebaseUser: FirebaseUser | null;
   profile: UserProfile | null;
   authLoading: boolean;
+  isSuperAdminUser: boolean;
   loginWithGoogle: () => Promise<FirebaseUser | null>;
   signInModalOpen: boolean;
+  signInError: string | null;
+  clearSignInError: () => void;
   closeSignInModal: () => void;
   logout: () => Promise<void>;
   apps: StoreApp[];
+  appsLoading: boolean;
+  appsError: string | null;
   storeSettings: StoreSettings;
   webAds: WebAdsConfig;
   toast: { type: 'success' | 'error' | 'info'; message: string } | null;
@@ -49,6 +76,7 @@ interface StoreContextValue {
   saveWebAds: (ads: WebAdsConfig) => Promise<void>;
   submitApp: (appData: Omit<StoreApp, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<string>;
   reviewApp: (appId: string, status: 'approved' | 'rejected', rejectionReason?: string) => Promise<void>;
+  deleteApp: (appId: string) => Promise<void>;
   incrementAppDownload: (appId: string) => Promise<void>;
 }
 
@@ -71,21 +99,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [signInModalOpen, setSignInModalOpen] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
 
-  const [apps, setApps] = useState<StoreApp[]>(INITIAL_APPS);
+  // Scoped Firestore maps merged cleanly so rules never block public/developer reads
+  const [approvedAppsMap, setApprovedAppsMap] = useState<Record<string, StoreApp>>({});
+  const [myAppsMap, setMyAppsMap] = useState<Record<string, StoreApp>>({});
+  const [adminAppsMap, setAdminAppsMap] = useState<Record<string, StoreApp>>({});
+  const [optimisticAppsMap, setOptimisticAppsMap] = useState<Record<string, StoreApp>>({});
+  const [appsLoading, setAppsLoading] = useState(true);
+  const [appsError, setAppsError] = useState<string | null>(null);
+
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
   const [webAds, setWebAds] = useState<WebAdsConfig>(DEFAULT_WEB_ADS);
   const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const popupInFlightRef = useRef(false);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     setToast({ message, type });
   }, []);
 
   const clearToast = useCallback(() => setToast(null), []);
+  const clearSignInError = useCallback(() => setSignInError(null), []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4500);
+    const t = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -109,30 +147,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     document.title = `${storeSettings.storeNameEn} — ${storeSettings.storeNameUr}`;
   }, [storeSettings.storeNameEn, storeSettings.storeNameUr]);
 
-  // 1. Firebase Auth listener + Redirect fallback handler + Automatic Super Admin role bootstrap
-  useEffect(() => {
-    void checkGoogleRedirectResult()
-      .then((res) => {
-        if (res?.user) {
-          showToast('Signed in with Google.', 'success');
-        }
-      })
-      .catch(() => {
-        // ignore if no redirect occurred
-      });
+  const isSuperAdminUser = useMemo(() => {
+    const emailMatch = Boolean(
+      firebaseUser?.email && firebaseUser.email.trim().toLowerCase() === STATIC_ADMIN_EMAIL
+    );
+    return profile?.role === 'admin' || emailMatch;
+  }, [firebaseUser, profile]);
 
+  // 1. Firebase Auth listener + Automatic Super Admin role bootstrap (no redirect flow)
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
         setProfile(null);
+        setMyAppsMap({});
+        setAdminAppsMap({});
         setAuthLoading(false);
         return;
       }
 
       let isAdminEmail = false;
-      const staticAdminEmail = (import.meta.env.VITE_ADMIN_EMAIL || 'aloneroot00@gmail.com')
-        .trim()
-        .toLowerCase();
       if (user.email) {
         let checkedByServer = false;
         try {
@@ -149,8 +183,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } catch {
           // static SPA mode — fall through to Firebase Auth email check below
         }
-        if (!checkedByServer && user.emailVerified) {
-          isAdminEmail = user.email.trim().toLowerCase() === staticAdminEmail;
+        if (!checkedByServer) {
+          isAdminEmail = user.email.trim().toLowerCase() === STATIC_ADMIN_EMAIL;
         }
       }
 
@@ -159,7 +193,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         uid: user.uid,
         email: user.email || '',
         displayName: user.displayName || user.email?.split('@')[0] || 'Developer',
-        photoURL: user.photoURL || undefined,
+        ...(user.photoURL ? { photoURL: user.photoURL } : {}),
         role: targetRole,
         createdAt: new Date().toISOString(),
       };
@@ -172,7 +206,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const resolvedRole: 'user' | 'admin' =
             isAdminEmail || data.role === 'admin' ? 'admin' : 'user';
 
-          // Automatically bootstrap role: "admin" in Firestore for ADMIN_EMAIL (no manual editing needed)
+          // Automatically bootstrap role: "admin" in Firestore for ADMIN_EMAIL
           if (isAdminEmail && data.role !== 'admin') {
             await setDoc(userRef, { role: 'admin', email: user.email || '' }, { merge: true });
           }
@@ -184,7 +218,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             role: resolvedRole,
           });
         } else {
-          await setDoc(userRef, fallbackProfile);
+          await setDoc(userRef, stripUndefined(fallbackProfile));
           setProfile(fallbackProfile);
         }
       } catch (err) {
@@ -226,9 +260,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             topBannerCode: data.topBannerCode?.trim() ? data.topBannerCode : DEFAULT_WEB_ADS.topBannerCode,
             inFeedCode: data.inFeedCode?.trim() ? data.inFeedCode : DEFAULT_WEB_ADS.inFeedCode,
             appDetailsCode: data.appDetailsCode?.trim() ? data.appDetailsCode : DEFAULT_WEB_ADS.appDetailsCode,
+            appDetailsBottomCode: data.appDetailsBottomCode?.trim()
+              ? data.appDetailsBottomCode
+              : DEFAULT_WEB_ADS.appDetailsBottomCode,
             privacyBannerCode: data.privacyBannerCode?.trim()
               ? data.privacyBannerCode
               : DEFAULT_WEB_ADS.privacyBannerCode,
+            bottomBannerCode: data.bottomBannerCode?.trim()
+              ? data.bottomBannerCode
+              : DEFAULT_WEB_ADS.bottomBannerCode,
             updatedAt: data.updatedAt,
           });
         }
@@ -244,49 +284,150 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // 3. Real-time Firestore listener for apps catalog
+  // 3a. Public listener: ONLY approved apps (passes Firestore rules for every visitor)
   useEffect(() => {
-    const appsCol = collection(db, 'apps');
-    const unsubApps = onSnapshot(
-      appsCol,
+    const approvedQuery = query(collection(db, 'apps'), where('status', '==', 'approved'));
+    const unsub = onSnapshot(
+      approvedQuery,
       (snap) => {
-        if (snap.empty) {
-          setApps(INITIAL_APPS);
-          return;
+        const next: Record<string, StoreApp> = {};
+        for (const d of snap.docs) {
+          next[d.id] = { ...(d.data() as Omit<StoreApp, 'id'>), id: d.id };
         }
-        const liveApps: StoreApp[] = snap.docs.map((d) => ({
-          ...(d.data() as Omit<StoreApp, 'id'>),
-          id: d.id,
-        }));
-        const liveSlugs = new Set(liveApps.map((a) => a.slug));
-        const merged = [...liveApps, ...INITIAL_APPS.filter((a) => !liveSlugs.has(a.slug))];
-        setApps(merged);
+        setApprovedAppsMap(next);
+        setAppsLoading(false);
       },
-      () => {
-        setApps(INITIAL_APPS);
+      (err) => {
+        console.warn('Approved apps listener error:', err);
+        setAppsLoading(false);
       }
     );
-    return () => unsubApps();
+    return () => unsub();
   }, []);
 
+  // 3b. Developer listener: ALL apps owned by the signed-in user (pending + approved + rejected)
+  useEffect(() => {
+    if (!firebaseUser) {
+      setMyAppsMap({});
+      return;
+    }
+    const mineQuery = query(collection(db, 'apps'), where('developerUid', '==', firebaseUser.uid));
+    const unsub = onSnapshot(
+      mineQuery,
+      (snap) => {
+        const next: Record<string, StoreApp> = {};
+        for (const d of snap.docs) {
+          next[d.id] = { ...(d.data() as Omit<StoreApp, 'id'>), id: d.id };
+        }
+        setMyAppsMap(next);
+        setOptimisticAppsMap((prev) => {
+          const updated = { ...prev };
+          for (const id of Object.keys(next)) {
+            delete updated[id];
+          }
+          return updated;
+        });
+      },
+      (err) => {
+        console.warn('Developer my-apps listener error:', err);
+        setAppsError(
+          `Could not load your submitted apps from Firestore (${err.message}). Please publish the updated firestore.rules in Firebase Console.`
+        );
+      }
+    );
+    return () => unsub();
+  }, [firebaseUser]);
+
+  // 3c. Super Admin listener: ENTIRE apps collection (all pending, approved, rejected)
+  useEffect(() => {
+    if (!firebaseUser || !isSuperAdminUser) {
+      setAdminAppsMap({});
+      setAppsError(null);
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, 'apps'),
+      (snap) => {
+        const next: Record<string, StoreApp> = {};
+        for (const d of snap.docs) {
+          next[d.id] = { ...(d.data() as Omit<StoreApp, 'id'>), id: d.id };
+        }
+        setAdminAppsMap(next);
+        setAppsError(null);
+      },
+      (err) => {
+        console.warn('Admin full apps listener error:', err);
+        setAppsError(
+          `Admin queue read blocked by Firestore (${err.message}). Publish the updated firestore.rules in Firebase Console for aloneroot00@gmail.com.`
+        );
+      }
+    );
+    return () => unsub();
+  }, [firebaseUser, isSuperAdminUser]);
+
+  // Merge all scoped maps deterministically (newest updatedAt first)
+  const apps = useMemo(() => {
+    const merged: Record<string, StoreApp> = {
+      ...approvedAppsMap,
+      ...myAppsMap,
+      ...adminAppsMap,
+      ...optimisticAppsMap,
+    };
+    return Object.values(merged).sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
+  }, [approvedAppsMap, myAppsMap, adminAppsMap, optimisticAppsMap]);
+
   // ------------------------------------------------------------------
-  // Auth Actions
+  // Auth Actions — Instant signInWithPopup directly on click gesture
+  // (Zero signInWithRedirect handler page!)
   // ------------------------------------------------------------------
-  // Opens the clean centered in-app Google Sign-In modal (signInWithPopup primary flow)
   const loginWithGoogle = useCallback(async () => {
-    setSignInModalOpen(true);
-    return auth.currentUser;
-  }, []);
+    if (popupInFlightRef.current) return auth.currentUser;
+    popupInFlightRef.current = true;
+    setSignInError(null);
+    try {
+      const cred = await signInWithGooglePopup();
+      setSignInModalOpen(false);
+      showToast(language === 'ur' ? 'گوگل کے ذریعے کامیابی سے لاگ ان ہو گئے۔' : 'Signed in with Google.', 'success');
+      return cred.user;
+    } catch (err) {
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code: unknown }).code) : '';
+      let msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (code === 'auth/popup-blocked') {
+        msg =
+          language === 'ur'
+            ? 'آپ کے براؤزر نے گوگل لاگ ان پاپ اپ بلاک کر دیا ہے۔ براہ کرم براؤزر ایڈریس بار میں پاپ اپ کی اجازت دیں اور دوبارہ کوشش کریں۔'
+            : 'Your browser blocked the Google Sign-In popup. Allow popups for this site in your browser and click Retry.';
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        msg =
+          language === 'ur'
+            ? 'سائن ان پاپ اپ مکمل ہونے سے پہلے بند ہو گیا۔ دوبارہ کوشش کریں۔'
+            : 'Sign-in popup was closed before completing. Click below to try again.';
+      } else if (code === 'auth/unauthorized-domain') {
+        msg =
+          'This domain is not authorized yet in Firebase Console → Authentication → Settings → Authorized domains.';
+      }
+      setSignInError(msg);
+      setSignInModalOpen(true);
+      return null;
+    } finally {
+      popupInFlightRef.current = false;
+    }
+  }, [language, showToast]);
 
   const closeSignInModal = useCallback(() => {
     setSignInModalOpen(false);
+    setSignInError(null);
   }, []);
 
   const logout = useCallback(async () => {
     await signOutUser();
     setAdminToken(null);
-    showToast('Signed out.', 'info');
-  }, [showToast]);
+    setMyAppsMap({});
+    setAdminAppsMap({});
+    showToast(language === 'ur' ? 'سائن آؤٹ ہو گئے۔' : 'Signed out.', 'info');
+  }, [language, showToast]);
 
   // ------------------------------------------------------------------
   // Super Admin Mutations (Branding, Legal & Live Web Ads)
@@ -295,7 +436,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (settings: StoreSettings) => {
       setStoreSettings(settings);
       try {
-        await setDoc(doc(db, 'app_config', 'store_settings'), settings, { merge: true });
+        await setDoc(doc(db, 'app_config', 'store_settings'), stripUndefined(settings), { merge: true });
         showToast('Store branding and legal policies saved.', 'success');
       } catch (err) {
         showToast(
@@ -315,7 +456,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       setWebAds(payload);
       try {
-        await setDoc(doc(db, 'app_config', 'web_ads'), payload, { merge: true });
+        await setDoc(doc(db, 'app_config', 'web_ads'), stripUndefined(payload), { merge: true });
         showToast('Web advertising settings synced live to app_config/web_ads.', 'success');
       } catch (err) {
         showToast(
@@ -328,51 +469,66 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ------------------------------------------------------------------
-  // Developer Portal Mutations
+  // Developer Portal Mutations (Strict Firestore Persistence + Real Errors)
   // ------------------------------------------------------------------
   const submitApp = useCallback(
     async (appData: Omit<StoreApp, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => {
       const now = new Date().toISOString();
-      const docPayload = {
+      const docPayload = stripUndefined({
         ...appData,
+        downloadsCount: 0,
+        downloadsLabel: '0',
+        rating: 0,
+        reviewsCount: 0,
         status: 'pending' as const,
         createdAt: now,
         updatedAt: now,
-      };
-      try {
-        const ref = await addDoc(collection(db, 'apps'), docPayload);
-        showToast('App passed security check and entered the Admin review queue.', 'success');
-        return ref.id;
-      } catch (err) {
-        const localId = `pending-${Date.now()}`;
-        setApps((prev) => [{ ...docPayload, id: localId }, ...prev]);
-        showToast(
-          `Queued locally; deploy firestore.rules to persist (${err instanceof Error ? err.message : 'permission'}).`,
-          'info'
-        );
-        return localId;
+      });
+
+      const ref = await addDoc(collection(db, 'apps'), docPayload);
+      const savedApp: StoreApp = { ...docPayload, id: ref.id };
+
+      setOptimisticAppsMap((prev) => ({ ...prev, [ref.id]: savedApp }));
+      setMyAppsMap((prev) => ({ ...prev, [ref.id]: savedApp }));
+      if (isSuperAdminUser) {
+        setAdminAppsMap((prev) => ({ ...prev, [ref.id]: savedApp }));
       }
+
+      showToast(
+        language === 'ur'
+          ? 'ایپ محفوظ ہو گئی اور سپر ایڈمن کی منظوری کے لیے قطار میں شامل کر دی گئی ہے۔'
+          : 'App saved to Firestore and queued for Super Admin approval.',
+        'success'
+      );
+      return ref.id;
     },
-    [showToast]
+    [isSuperAdminUser, language, showToast]
   );
 
   const reviewApp = useCallback(
     async (appId: string, status: 'approved' | 'rejected', rejectionReason?: string) => {
       const now = new Date().toISOString();
       const target = apps.find((a) => a.id === appId);
-      setApps((prev) =>
-        prev.map((a) =>
-          a.id === appId ? { ...a, status, rejectionReason: rejectionReason || '', updatedAt: now } : a
-        )
-      );
-      try {
-        await updateDoc(doc(db, 'apps', appId), {
-          status,
-          rejectionReason: rejectionReason || '',
-          updatedAt: now,
-        });
-      } catch (err) {
-        console.warn('Firestore app review warning:', err);
+      const updatePayload = stripUndefined({
+        status,
+        rejectionReason: rejectionReason || '',
+        updatedAt: now,
+      });
+
+      await updateDoc(doc(db, 'apps', appId), updatePayload);
+
+      if (target) {
+        const updated: StoreApp = { ...target, ...updatePayload };
+        setAdminAppsMap((prev) => ({ ...prev, [appId]: updated }));
+        if (status === 'approved') {
+          setApprovedAppsMap((prev) => ({ ...prev, [appId]: updated }));
+        } else {
+          setApprovedAppsMap((prev) => {
+            const copy = { ...prev };
+            delete copy[appId];
+            return copy;
+          });
+        }
       }
 
       if (status === 'approved' && target && adminToken) {
@@ -394,7 +550,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             }),
           });
         } catch {
-          // non-blocking sync
+          // non-blocking sync when running on static hosting
         }
       }
 
@@ -403,19 +559,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [apps, adminToken, showToast]
   );
 
+  const deleteApp = useCallback(
+    async (appId: string) => {
+      await deleteDoc(doc(db, 'apps', appId));
+      setApprovedAppsMap((prev) => {
+        const copy = { ...prev };
+        delete copy[appId];
+        return copy;
+      });
+      setMyAppsMap((prev) => {
+        const copy = { ...prev };
+        delete copy[appId];
+        return copy;
+      });
+      setAdminAppsMap((prev) => {
+        const copy = { ...prev };
+        delete copy[appId];
+        return copy;
+      });
+      setOptimisticAppsMap((prev) => {
+        const copy = { ...prev };
+        delete copy[appId];
+        return copy;
+      });
+      showToast(language === 'ur' ? 'ایپ مستقل طور پر حذف کر دی گئی ہے۔' : 'App deleted from Firestore.', 'info');
+    },
+    [language, showToast]
+  );
+
+  // Real download tracking: increments Firestore downloadsCount by EXACTLY +1
+  // ONLY for approved apps, and works even for zero-login visitors (enforced in firestore.rules)
   const incrementAppDownload = useCallback(
     async (appId: string) => {
-      setApps((prev) =>
-        prev.map((a) => (a.id === appId ? { ...a, downloadsCount: (a.downloadsCount || 0) + 1 } : a))
+      const target = apps.find((a) => a.id === appId);
+      if (!target || target.status !== 'approved') return;
+
+      const nextCount = (target.downloadsCount || 0) + 1;
+      setApprovedAppsMap((prev) =>
+        prev[appId] ? { ...prev, [appId]: { ...prev[appId], downloadsCount: nextCount } } : prev
       );
-      if (!firebaseUser) return;
+      setAdminAppsMap((prev) =>
+        prev[appId] ? { ...prev, [appId]: { ...prev[appId], downloadsCount: nextCount } } : prev
+      );
+
       try {
         await updateDoc(doc(db, 'apps', appId), { downloadsCount: increment(1) });
-      } catch {
-        // non-blocking
+      } catch (err) {
+        console.warn('Download counter update skipped:', err);
       }
     },
-    [firebaseUser]
+    [apps]
   );
 
   return (
@@ -426,11 +619,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         firebaseUser,
         profile,
         authLoading,
+        isSuperAdminUser,
         loginWithGoogle,
         signInModalOpen,
+        signInError,
+        clearSignInError,
         closeSignInModal,
         logout,
         apps,
+        appsLoading,
+        appsError,
         storeSettings,
         webAds,
         toast,
@@ -442,6 +640,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveWebAds,
         submitApp,
         reviewApp,
+        deleteApp,
         incrementAppDownload,
       }}
     >
