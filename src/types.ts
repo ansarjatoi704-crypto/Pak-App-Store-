@@ -33,6 +33,23 @@ export interface SecurityScanReport {
   overallStatus: 'clear' | 'needs_review' | 'high_risk';
 }
 
+export interface AppReview {
+  id: string;
+  appId: string;
+  reviewerUid: string;
+  reviewerName: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeveloperFeedbackItem extends AppReview {
+  appName: string;
+  developerUid: string;
+  reviewerEmail: string;
+}
+
 export interface StoreApp {
   id: string;
   slug: string;
@@ -42,6 +59,7 @@ export interface StoreApp {
   developerUid: string;
   developerName: string;
   developerEmail?: string;
+  heardFrom?: string;
   category: Exclude<AppCategory, 'All'>;
   shortDescription: string;
   shortDescriptionUr?: string;

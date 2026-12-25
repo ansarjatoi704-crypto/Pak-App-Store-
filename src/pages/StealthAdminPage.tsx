@@ -489,6 +489,7 @@ export function StealthAdminPage() {
                           </p>
                           <p className="text-xs text-slate-600 mt-1">
                             Consent recorded: {app.consentAcceptedAt}
+                            {app.heardFrom ? ` · Found via: ${app.heardFrom}` : ''}
                           </p>
                         </div>
                       </div>

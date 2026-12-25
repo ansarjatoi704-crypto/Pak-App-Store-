@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -8,11 +8,14 @@ import {
   CheckCircle2,
   Share2,
   Package,
+  Loader2,
 } from 'lucide-react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { useStore } from '../context/StoreContext';
 import { COPY, getText, isValidHttpUrl } from '../lib/i18n';
 import { AdBannerSlot } from '../components/AdBannerSlot';
-import type { StoreApp } from '../types';
+import type { AppReview, StoreApp } from '../types';
 
 interface AppDetailsPageProps {
   app: StoreApp;
@@ -27,9 +30,54 @@ export function AppDetailsPage({
   onOpenPrivacy,
   onFilterDeveloper,
 }: AppDetailsPageProps) {
-  const { language, incrementAppDownload, showToast } = useStore();
+  const {
+    language,
+    firebaseUser,
+    loginWithGoogle,
+    incrementAppDownload,
+    submitAppReview,
+    showToast,
+  } = useStore();
   const t = COPY[language];
   const realDownloads = (app.downloadsCount || 0).toLocaleString();
+
+  // Live public reviews (NO reviewer emails stored or displayed publicly)
+  const [reviews, setReviews] = useState<AppReview[]>([]);
+  const [myRating, setMyRating] = useState<number>(5);
+  const [myComment, setMyComment] = useState<string>('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, 'apps', app.id, 'reviews'),
+      (snap) => {
+        const list: AppReview[] = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<AppReview, 'id'>), id: d.id }))
+          .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+        setReviews(list);
+      },
+      () => {
+        // leave empty if rules not published yet
+      }
+    );
+    return () => unsub();
+  }, [app.id]);
+
+  // Pre-fill signed-in user's existing review if they already rated this app
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const existing = reviews.find((r) => r.reviewerUid === firebaseUser.uid);
+    if (existing) {
+      setMyRating(existing.rating);
+      setMyComment(existing.comment);
+    }
+  }, [firebaseUser, reviews]);
+
+  const liveAverage = useMemo(() => {
+    if (reviews.length === 0) return 0;
+    const sum = reviews.reduce((acc, r) => acc + (Number(r.rating) || 0), 0);
+    return sum / reviews.length;
+  }, [reviews]);
 
   const handleDownloadApk = async () => {
     await incrementAppDownload(app.id);
@@ -73,6 +121,22 @@ export function AppDetailsPage({
       showToast(t.linkCopied, 'success');
     } catch {
       showToast(shareUrl, 'info');
+    }
+  };
+
+  const handleReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) {
+      await loginWithGoogle();
+      return;
+    }
+    setSubmittingReview(true);
+    try {
+      await submitAppReview(app, myRating, myComment);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save review.', 'error');
+    } finally {
+      setSubmittingReview(false);
     }
   };
 
@@ -134,9 +198,9 @@ export function AppDetailsPage({
         <div className="grid grid-cols-2 sm:grid-cols-4 border-y border-slate-200 py-4 gap-y-4 sm:gap-y-0">
           <div className="flex flex-col items-center justify-center px-3 sm:border-e border-slate-200">
             <div className="flex items-center gap-1 font-mono-num text-base sm:text-lg font-bold text-slate-900">
-              {app.reviewsCount > 0 ? (
+              {reviews.length > 0 ? (
                 <>
-                  <span>{app.rating.toFixed(1)}</span>
+                  <span>{liveAverage.toFixed(1)}</span>
                   <Star className="w-4 h-4 fill-slate-900 text-slate-900" />
                 </>
               ) : (
@@ -144,7 +208,7 @@ export function AppDetailsPage({
               )}
             </div>
             <span className="text-xs text-slate-500 mt-0.5 font-mono-num">
-              {(app.reviewsCount || 0).toLocaleString()} {t.reviews}
+              {reviews.length.toLocaleString()} {t.reviews}
             </span>
           </div>
 
@@ -274,6 +338,124 @@ export function AppDetailsPage({
           </div>
         </section>
       </div>
+
+      {/* Ratings & Reviews Section (Signed-in Users Only; Reviewer Email Sent Privately to Developer) */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {language === 'ur' ? 'ریٹنگز اور ریویوز' : 'Ratings & Reviews'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {language === 'ur'
+                ? 'ریٹنگ دینے کے لیے گوگل ای میل سے لاگ ان ضروری ہے۔ آپ کا ای میل صرف ایپ ڈویلپر کو موصول ہوتا ہے۔'
+                : 'Sign in with Google to rate this app. Your email is shared privately only with the app developer.'}
+            </p>
+          </div>
+          {reviews.length > 0 && (
+            <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900 font-mono-num shrink-0">
+              <span>{liveAverage.toFixed(1)}</span>
+              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+              <span className="text-xs font-normal text-slate-500">({reviews.length})</span>
+            </div>
+          )}
+        </div>
+
+        <form onSubmit={handleReviewSubmit} className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-4">
+          {!firebaseUser ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <span className="text-xs text-slate-700 font-medium">
+                {language === 'ur'
+                  ? 'اس ایپ کو ریٹنگ دینے کے لیے اپنا گوگل اکاؤنٹ منتخب کریں۔'
+                  : 'Select your Google account to leave a rating and review.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void loginWithGoogle()}
+                className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer shrink-0"
+              >
+                {language === 'ur' ? 'سائن ان کر کے ریٹنگ دیں' : 'Sign In to Rate'}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((starVal) => (
+                    <button
+                      key={starVal}
+                      type="button"
+                      onClick={() => setMyRating(starVal)}
+                      aria-label={`Rate ${starVal} stars`}
+                      className="p-1 cursor-pointer"
+                    >
+                      <Star
+                        className={`w-6 h-6 transition-colors ${
+                          starVal <= myRating
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-slate-300 hover:text-amber-300'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="text-xs font-mono-num font-bold text-slate-700 ms-2">
+                    {myRating}/5
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-num text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
+                  {firebaseUser.email}
+                </span>
+              </div>
+
+              <textarea
+                rows={2}
+                value={myComment}
+                onChange={(e) => setMyComment(e.target.value)}
+                placeholder={language === 'ur' ? 'اپنی رائے لکھیں (اختیاری)' : 'Write your review (optional)'}
+                className="w-full p-3 rounded-lg border border-slate-300 bg-white text-sm placeholder:text-slate-400"
+              />
+
+              <div className="flex items-center justify-end">
+                <button
+                  type="submit"
+                  disabled={submittingReview}
+                  className="px-5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {submittingReview && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{language === 'ur' ? 'ریٹنگ جمع کریں' : 'Submit Rating'}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </form>
+
+        {reviews.length === 0 ? (
+          <div className="text-xs text-slate-500 text-center py-4">
+            {language === 'ur'
+              ? 'ابھی تک کوئی ریویو موجود نہیں۔ پہلے ریویور بنیں!'
+              : 'No reviews yet. Be the first to rate this app!'}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {reviews.map((rev) => (
+              <div key={rev.id} className="py-4 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-slate-900">{rev.reviewerName}</span>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {Array.from({ length: rev.rating }).map((_, idx) => (
+                      <Star key={idx} className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                    ))}
+                  </div>
+                </div>
+                {rev.comment && <p className="text-xs text-slate-700 leading-relaxed">{rev.comment}</p>}
+                <div className="text-[11px] text-slate-400 font-mono-num">
+                  {String(rev.updatedAt || '').slice(0, 10)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Extra Bottom Ad Banner on App Details Page */}
       <AdBannerSlot slot="appDetailsBottom" />

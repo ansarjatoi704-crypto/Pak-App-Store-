@@ -95,7 +95,7 @@ service cloud.firestore {
 
       // Update permissions:
       // 1) Super Admin can approve, reject, or update any app field.
-      // 2) Developers can edit only their own apps (returns to 'pending', cannot fake counters).
+      // 2) Developers can edit only their own apps or upload a new version (returns to 'pending', cannot fake counters).
       // 3) Anyone (including zero-login visitors) can increment downloadsCount by EXACTLY +1 on approved apps.
       allow update: if isSuperAdmin()
         || (
@@ -117,6 +117,38 @@ service cloud.firestore {
         );
 
       allow delete: if isSuperAdmin();
+
+      // --- 3a. Public App Reviews (NO reviewer emails exposed publicly) ---
+      match /reviews/{reviewerUid} {
+        allow read: if true;
+
+        allow create, update: if isOwner(reviewerUid)
+          && request.resource.data.reviewerUid == reviewerUid
+          && request.resource.data.rating is int
+          && request.resource.data.rating >= 1
+          && request.resource.data.rating <= 5
+          && request.resource.data.comment is string
+          && !('reviewerEmail' in request.resource.data);
+
+        allow delete: if isOwner(reviewerUid) || isSuperAdmin();
+      }
+
+      // --- 3b. Private Developer Feedback Inbox (Reviewer email visible ONLY to app owner & Super Admin) ---
+      match /developer_feedback/{reviewerUid} {
+        allow read: if isSuperAdmin()
+          || isOwner(reviewerUid)
+          || (isSignedIn() && resource.data.developerUid == request.auth.uid);
+
+        allow create, update: if isOwner(reviewerUid)
+          && request.resource.data.reviewerUid == reviewerUid
+          && request.resource.data.rating is int
+          && request.resource.data.rating >= 1
+          && request.resource.data.rating <= 5
+          && request.resource.data.reviewerEmail == request.auth.token.email
+          && request.resource.data.developerUid == get(/databases/$(database)/documents/apps/$(appId)).data.developerUid;
+
+        allow delete: if isOwner(reviewerUid) || isSuperAdmin();
+      }
     }
 
     // Default deny everything else (no public billing, wallet, or purchase collections)

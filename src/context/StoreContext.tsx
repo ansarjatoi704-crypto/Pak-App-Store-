@@ -75,6 +75,40 @@ interface StoreContextValue {
   saveStoreSettings: (settings: StoreSettings) => Promise<void>;
   saveWebAds: (ads: WebAdsConfig) => Promise<void>;
   submitApp: (appData: Omit<StoreApp, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<string>;
+  updateAppInfo: (
+    appId: string,
+    patch: Partial<
+      Pick<
+        StoreApp,
+        | 'name'
+        | 'nameUr'
+        | 'developerName'
+        | 'category'
+        | 'shortDescription'
+        | 'description'
+        | 'sizeMb'
+        | 'iconUrl'
+        | 'screenshots'
+        | 'heardFrom'
+        | 'hasInAppPurchasesNote'
+        | 'privacyMode'
+        | 'privacyPolicyUrl'
+        | 'privacyFlags'
+        | 'releaseNotes'
+      >
+    >
+  ) => Promise<void>;
+  publishNewVersion: (
+    appId: string,
+    versionData: {
+      apkDownloadUrl: string;
+      versionName: string;
+      versionCode: number;
+      sizeMb: string;
+      releaseNotes: string;
+    }
+  ) => Promise<void>;
+  submitAppReview: (app: StoreApp, rating: number, comment: string) => Promise<void>;
   reviewApp: (appId: string, status: 'approved' | 'rejected', rejectionReason?: string) => Promise<void>;
   deleteApp: (appId: string) => Promise<void>;
   incrementAppDownload: (appId: string) => Promise<void>;
@@ -505,6 +539,159 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isSuperAdminUser, language, showToast]
   );
 
+  // Developer edits metadata / logo / screenshots (returns to pending review; never touches real counters)
+  const updateAppInfo = useCallback(
+    async (
+      appId: string,
+      patch: Partial<
+        Pick<
+          StoreApp,
+          | 'name'
+          | 'nameUr'
+          | 'developerName'
+          | 'category'
+          | 'shortDescription'
+          | 'description'
+          | 'sizeMb'
+          | 'iconUrl'
+          | 'screenshots'
+          | 'heardFrom'
+          | 'hasInAppPurchasesNote'
+          | 'privacyMode'
+          | 'privacyPolicyUrl'
+          | 'privacyFlags'
+          | 'releaseNotes'
+        >
+      >
+    ) => {
+      if (!firebaseUser) throw new Error('Sign in required.');
+      const target = apps.find((a) => a.id === appId);
+      const now = new Date().toISOString();
+      const payload = stripUndefined({
+        ...patch,
+        developerUid: firebaseUser.uid,
+        status: 'pending' as const,
+        updatedAt: now,
+      });
+
+      await updateDoc(doc(db, 'apps', appId), payload);
+
+      if (target) {
+        const updated: StoreApp = { ...target, ...payload };
+        setMyAppsMap((prev) => ({ ...prev, [appId]: updated }));
+        if (isSuperAdminUser) {
+          setAdminAppsMap((prev) => ({ ...prev, [appId]: updated }));
+        }
+        setApprovedAppsMap((prev) => {
+          const copy = { ...prev };
+          delete copy[appId];
+          return copy;
+        });
+      }
+
+      showToast(
+        language === 'ur'
+          ? 'ایپ کی معلومات اپڈیٹ ہو گئیں اور دوبارہ منظوری کے لیے بھیج دی گئی ہیں۔'
+          : 'App details updated and submitted for re-approval.',
+        'success'
+      );
+    },
+    [apps, firebaseUser, isSuperAdminUser, language, showToast]
+  );
+
+  // Developer replaces old APK URL with a new version (returns to pending; keeps real downloads & reviews)
+  const publishNewVersion = useCallback(
+    async (
+      appId: string,
+      versionData: {
+        apkDownloadUrl: string;
+        versionName: string;
+        versionCode: number;
+        sizeMb: string;
+        releaseNotes: string;
+      }
+    ) => {
+      if (!firebaseUser) throw new Error('Sign in required.');
+      const target = apps.find((a) => a.id === appId);
+      const now = new Date().toISOString();
+      const payload = stripUndefined({
+        apkDownloadUrl: versionData.apkDownloadUrl.trim(),
+        versionName: versionData.versionName.trim(),
+        versionCode: Number(versionData.versionCode),
+        sizeMb: versionData.sizeMb.trim() || '—',
+        releaseNotes: versionData.releaseNotes.trim(),
+        developerUid: firebaseUser.uid,
+        status: 'pending' as const,
+        updatedAt: now,
+      });
+
+      await updateDoc(doc(db, 'apps', appId), payload);
+
+      if (target) {
+        const updated: StoreApp = { ...target, ...payload };
+        setMyAppsMap((prev) => ({ ...prev, [appId]: updated }));
+        if (isSuperAdminUser) {
+          setAdminAppsMap((prev) => ({ ...prev, [appId]: updated }));
+        }
+        setApprovedAppsMap((prev) => {
+          const copy = { ...prev };
+          delete copy[appId];
+          return copy;
+        });
+      }
+
+      showToast(
+        language === 'ur'
+          ? 'نیا ورژن اور نیا APK لنک شامل کر دیا گیا ہے۔ منظوری کے لیے قطار میں ہے!'
+          : 'New version and APK link saved and queued for approval.',
+        'success'
+      );
+    },
+    [apps, firebaseUser, isSuperAdminUser, language, showToast]
+  );
+
+  // Logged-in user rates/reviews an app:
+  // 1) Public review doc (no email exposed) -> apps/{appId}/reviews/{uid}
+  // 2) Private developer feedback doc (with reviewerEmail) -> apps/{appId}/developer_feedback/{uid}
+  const submitAppReview = useCallback(
+    async (app: StoreApp, rating: number, comment: string) => {
+      if (!firebaseUser || !firebaseUser.email) {
+        throw new Error('Please sign in with Google to submit a rating and review.');
+      }
+      const clampedRating = Math.max(1, Math.min(5, Math.round(rating)));
+      const now = new Date().toISOString();
+      const reviewerName = firebaseUser.displayName || firebaseUser.email.split('@')[0] || 'User';
+
+      const publicReview = {
+        appId: app.id,
+        reviewerUid: firebaseUser.uid,
+        reviewerName,
+        rating: clampedRating,
+        comment: comment.trim(),
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const privateFeedback = {
+        ...publicReview,
+        appName: app.name,
+        developerUid: app.developerUid,
+        reviewerEmail: firebaseUser.email,
+      };
+
+      await setDoc(doc(db, 'apps', app.id, 'reviews', firebaseUser.uid), publicReview);
+      await setDoc(doc(db, 'apps', app.id, 'developer_feedback', firebaseUser.uid), privateFeedback);
+
+      showToast(
+        language === 'ur'
+          ? 'آپ کی ریٹنگ محفوظ ہو گئی اور ای میل کے ساتھ ڈویلپر کو موصول ہو گئی ہے!'
+          : 'Rating saved and shared with the app developer.',
+        'success'
+      );
+    },
+    [firebaseUser, language, showToast]
+  );
+
   const reviewApp = useCallback(
     async (appId: string, status: 'approved' | 'rejected', rejectionReason?: string) => {
       const now = new Date().toISOString();
@@ -639,6 +826,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveStoreSettings,
         saveWebAds,
         submitApp,
+        updateAppInfo,
+        publishNewVersion,
+        submitAppReview,
         reviewApp,
         deleteApp,
         incrementAppDownload,
